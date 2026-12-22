@@ -377,27 +377,36 @@ router.post("/:id/importar-xmi", upload.single("archivo"), async (req: AuthReque
     return "1..*";
   };
   const conectores = asArray(extension?.connectors?.connector);
-  const conectorPorId = new Map(conectores.map((conector) => [texto(atributo(conector, "idref") || atributo(conector, "id")), conector]));
+  const idConector = (conector: Record<string, any>) =>
+    texto(atributoXmi(conector, "idref") || atributoXmi(conector, "id") || atributo(conector, "idref") || atributo(conector, "id"));
+  const conectorPorId = new Map(conectores.map((conector) => [idConector(conector), conector]));
   const tipoConector = (conector: Record<string, any> | undefined) =>
     String(atributo(conector || {}, "type") || conector?.properties?.["@_ea_type"] || "");
   const relaciones = elementos.filter((elemento) =>
     tipoElemento(elemento) === "uml:Generalization" || (formato !== "EA" && tipoElemento(elemento) === "uml:Association")
   );
   const relacionesEALinks = formato === "EA"
-    ? asArray(extension?.elements?.element).flatMap((elemento) => asArray(elemento.links?.Association).map((link) => ({
-      id: texto(atributo(link, "id")),
-      origenOriginal: texto(atributo(link, "start")),
-      destinoOriginal: texto(atributo(link, "end")),
-      conector: conectorPorId.get(texto(atributo(link, "id"))),
-    })))
+    ? asArray(extension?.elements?.element).flatMap((elemento) => asArray(elemento.links?.Association).map((link) => {
+      const linkId = texto(atributoXmi(link, "id") || atributo(link, "id"));
+      return {
+        id: linkId,
+        origenOriginal: texto(atributo(link, "start")),
+        destinoOriginal: texto(atributo(link, "end")),
+        conector: conectorPorId.get(linkId),
+      };
+    }))
     : [];
   const relacionesEAGeneralizacion = formato === "EA"
-    ? conectores.filter((conector) => tipoConector(conector).toLowerCase().includes("generalization")).map((conector) => ({
-      id: texto(atributo(conector, "idref") || atributo(conector, "id")),
-      origenOriginal: texto(atributo(asArray(conector.source)[0] || {}, "idref")),
-      destinoOriginal: texto(atributo(asArray(conector.target)[0] || {}, "idref")),
-      conector,
-    }))
+    ? conectores.filter((conector) => tipoConector(conector).toLowerCase().includes("generalization")).map((conector) => {
+      const source = asArray(conector.source)[0] || {};
+      const target = asArray(conector.target)[0] || {};
+      return {
+        id: idConector(conector),
+        origenOriginal: texto(atributoXmi(source, "idref") || atributo(source, "idref")),
+        destinoOriginal: texto(atributoXmi(target, "idref") || atributo(target, "idref")),
+        conector,
+      };
+    })
     : [];
   const relacionesEA = [...new Map(
     [...relacionesEALinks, ...relacionesEAGeneralizacion]
@@ -465,6 +474,12 @@ router.post("/:id/importar-xmi", upload.single("archivo"), async (req: AuthReque
       }
       for (const relacion of relacionesEA) {
         if (!relacion.origenOriginal || !relacion.destinoOriginal) continue;
+        const origenId = mapaElementos.get(relacion.origenOriginal);
+        const destinoId = mapaElementos.get(relacion.destinoOriginal);
+        if (!origenId || !destinoId) {
+          console.log("[importar-xmi] SKIP relación (sin origen/destino):", { origenOriginal: relacion.origenOriginal, destinoOriginal: relacion.destinoOriginal, origenId, destinoId });
+          continue;
+        }
         const conector = relacion.conector;
         const source = asArray(conector?.source)[0] || {};
         const target = asArray(conector?.target)[0] || {};
@@ -476,18 +491,12 @@ router.post("/:id/importar-xmi", upload.single("archivo"), async (req: AuthReque
               tipo: "HERENCIA",
               multiplicidadOrigen: "1..*",
               multiplicidadDestino: "1..*",
-              origenId: mapaElementos.get(relacion.origenOriginal)!,
-              destinoId: mapaElementos.get(relacion.destinoOriginal)!,
+              origenId,
+              destinoId,
             },
             select: { id: true, tipo: true, multiplicidadOrigen: true, multiplicidadDestino: true, origenId: true, destinoId: true },
           });
           emitidos.relaciones.push(creada);
-          continue;
-        }
-        const origenId = mapaElementos.get(relacion.origenOriginal);
-        const destinoId = mapaElementos.get(relacion.destinoOriginal);
-        if (!origenId || !destinoId) {
-          console.log("[importar-xmi] SKIP relación (sin origen/destino):", { origenOriginal: relacion.origenOriginal, destinoOriginal: relacion.destinoOriginal, origenId, destinoId });
           continue;
         }
         const aggregation = atributo(sourceType, "aggregation");
